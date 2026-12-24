@@ -1,0 +1,19 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+
+# Skill 运行时产物
+.work/
+.raw/
+.materials/
+台账输出/
+*.log
+
+# 真实配置（仅提交 .example）
+ledger.config.json
+*.local.json
+
+# 系统
+.DS_Store
+Thumbs.db
