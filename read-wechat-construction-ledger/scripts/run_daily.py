@@ -12,7 +12,7 @@
     python3 run_daily.py --out D:\\台账     # 指定输出目录
 
 退出码：
-    0 成功 / 2 数据链路失效或未初始化 / 3 微信未运行 / 4 wx-cli 缺失 / 5 其他异常 / 6 构建失败
+    0 成功 / 2 密钥失效 / 3 微信未运行 / 4 wx-cli 缺失 / 5 其他异常 / 6 构建失败
 """
 import argparse
 import datetime
