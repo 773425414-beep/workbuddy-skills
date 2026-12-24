@@ -14,7 +14,7 @@ examples_en:
   - "Automatically build a ledger from the group reports every night"
   - "Organize the daily reports a contact sends me into an Excel ledger"
 version: 1.0.0
-author: "君炫"
+author: "刘君炫"
 ---
 
 # 读取微信记录生成施工台账
