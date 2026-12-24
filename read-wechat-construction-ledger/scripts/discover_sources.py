@@ -24,40 +24,27 @@
 """
 import argparse
 import json
-import shutil
-import subprocess
 import sys
+import os
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+import _wxio  # noqa: E402
 
 FOLDED_TYPES = {"folded"}
 
 
 def find_wx():
-    import os
-    env = os.environ.get("WX_BIN")
-    if env and os.path.isfile(env):
-        return env
-    hit = shutil.which("wx")
-    if hit:
-        return hit
-    home = os.path.expanduser("~")
-    for c in (os.path.join(home, ".local", "bin", "wx"),
-              os.path.join(home, ".local", "bin", "wx.exe"),
-              os.path.join(os.environ.get("LOCALAPPDATA", ""), "wx-cli", "wx.exe")):
-        if c and os.path.isfile(c):
-            return c
-    return None
+    return _wxio.find_wx()
 
 
 def run(cmd, timeout=120):
-    try:
-        p = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
-        return p.returncode, p.stdout or "", p.stderr or ""
-    except FileNotFoundError:
-        return 127, "", "command not found"
-    except subprocess.TimeoutExpired:
-        return 124, "", "timeout"
-    except Exception as e:  # noqa: BLE001
-        return 1, "", str(e)
+    """执行命令，返回 (returncode, stdout, stderr)。
+
+    走 _wxio 的临时文件重定向，避免 Windows 上 wx-daemon 继承管道句柄
+    导致 capture_output 永久挂起。
+    """
+    return _wxio.run(cmd, timeout=timeout)
 
 
 def list_sessions(wx, limit):

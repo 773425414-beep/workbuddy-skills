@@ -35,11 +35,15 @@ ms = d["messages"]
 # ══ 1. 工序级明细（今日完成 + 明日计划）══
 rows = []
 reports = []
+parse_warnings = []
 for m in ms:
     if not p.is_daily_report(m):
         continue
     r = p.parse_daily_report(m)
     reports.append(r)
+    # 收集解析器自检告警（疑似漏解析），在结尾统一提示
+    if r.get("_parse_warning"):
+        parse_warnings.append((r["date"], r.get("sender", ""), r["_parse_warning"]))
     for sec, label in (("today", "今日完成"), ("tomorrow", "明日计划")):
         for it in r[sec]:
             rows.append({
@@ -181,5 +185,34 @@ print("  项目日汇总 %d 行" % len(summary))
 print("  照片索引 %d 行" % len(photos))
 print("  项目清单 %d 个" % len(projlist))
 print()
+
+# ── 解析自检告警（疑似漏解析）──
+if parse_warnings:
+    print("[!] 解析自检发现 %d 条日报可能漏解析，请核对「原文」列：" % len(parse_warnings))
+    for date, sender, warn in parse_warnings[:10]:
+        print("    %s %s：%s" % (date, sender, warn))
+    if len(parse_warnings) > 10:
+        print("    …… 另有 %d 条" % (len(parse_warnings) - 10))
+    print()
+
+# ── 「本期无记录」显式提示（F2）──
+# 配置了项目但本期没有任何记录时，日志必须显式说明，避免用户误以为漏数据。
+configured = set()
+_pj2 = os.environ.get("PROJECTS_JSON")
+if _pj2:
+    try:
+        configured = set(json.loads(_pj2).keys())
+    except Exception:  # noqa: BLE001
+        pass
+if configured:
+    have = set(x["项目"] for x in projlist)
+    missing = sorted(configured - have)
+    if missing:
+        print("[i] 以下 %d 个项目本期无可归类记录（非漏数据）：" % len(missing))
+        for name in missing:
+            print("    · %s" % name)
+        print("    可能原因：本期无结构化日报，或现场播报被排除规则过滤（如含「检查」「会议」等词）")
+        print()
+
 for x in projlist:
     print("  %-30s %2d 天  %s" % (x["项目"], x["有数据日期数"], x["日期范围"]))

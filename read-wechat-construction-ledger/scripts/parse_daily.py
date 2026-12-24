@@ -182,6 +182,11 @@ def clean_content(body):
 
 
 # ── 主解析 ──
+# 段落标题剥离项目名后为空时（标题只有项目名，如「一、提升西」），沿用当前段落类别；
+# 无前序类别则归「今日完成」。这类日报在国内施工群很常见，若直接丢弃会静默丢数据。
+SEC_DEFAULT = "today"
+
+
 def parse_daily_report(msg):
     """解析一条结构化日报，返回 {project, date, items:[...], sections:{...}}"""
     text = msg["content"]
@@ -202,6 +207,9 @@ def parse_daily_report(msg):
 
     cur = None      # 当前段落类别
     cur_proj = project
+    # 统计「正文里像列表项的行数」，用于漏解析自检
+    n_body_items = 0
+    n_parsed_items = 0
 
     for raw in lines[1:]:
         line = raw.strip()
@@ -222,6 +230,12 @@ def parse_daily_report(msg):
                 for kw in kws:
                     t2 = t2.replace(kw, "")
             cat = classify_section(t2.strip()) or classify_section(t)
+            if cat is None:
+                # 标题只含项目名（如「一、提升西」）：沿用当前类别，
+                # 无前序类别则归「今日完成」，避免整段条目被静默丢弃。
+                cat = cur or SEC_DEFAULT
+                result.setdefault("_inferred_sections", []).append(
+                    {"title": t, "project": cur_proj, "assumed": cat})
             cur = cat
             continue
 
@@ -232,8 +246,10 @@ def parse_daily_report(msg):
         mi = RE_ITEM_NO.match(line) or RE_SUBITEM.match(line)
         if mi:
             body = mi.group(2).strip()
+            n_body_items += 1
         elif re.match(r"^\d", line):
             body = re.sub(r"^\d+\s*", "", line).strip()
+            n_body_items += 1
         else:
             # 续行：并入上一条
             if result[cur]:
@@ -245,17 +261,31 @@ def parse_daily_report(msg):
 
         q = parse_quantities(body)
         proc, rest = split_proc(body)
+        content = clean_content(rest) if proc else clean_content(body)
+        # 原文只含量串时 clean_content 会剥离成空，回退显示工序名，
+        # 保证「施工内容」列不出现空白行（工序已识别时）。
+        if not content:
+            content = proc if proc else body
         result[cur].append({
             "project": cur_proj,
             "date": date,
             "proc": proc,
-            "content": clean_content(rest) if proc else clean_content(body),
+            "content": content,
             "stake": q["stake"],
             "plan": q["plan"], "actual": q["actual"],
             "cumulative": q["cumulative"], "design": q["design"],
             "unit": q["unit"], "pct": q["pct"],
             "raw": body,
         })
+        n_parsed_items += 1
+
+    # 漏解析自检：正文有列表项但解析出的条目明显偏少时告警
+    if n_body_items and n_parsed_items < n_body_items:
+        result["_parse_warning"] = (
+            "正文识别到 %d 个列表项，仅解析出 %d 条（可能被跳过）"
+            % (n_body_items, n_parsed_items))
+    elif n_body_items == 0 and text.strip():
+        result["_parse_warning"] = "未识别到任何列表项（正文可能格式异常）"
 
     return result
 
@@ -295,6 +325,9 @@ def parse_broadcast(msg):
     proc, rest = split_proc(c)
     content = clean_content(rest) if proc else clean_content(c)
     content = strip_project_prefix(content, proj)
+    # 原文只含量串时 clean_content 会剥离成空，回退显示工序名
+    if not content:
+        content = proc if proc else c
     return {
         "project": proj,
         "date": msg["time"][:10],

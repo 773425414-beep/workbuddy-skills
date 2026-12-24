@@ -13,7 +13,7 @@ examples_en:
   - "Turn the construction daily reports in my WeChat group into a 7-day ledger"
   - "Automatically build a ledger from the group reports every night"
   - "Organize the daily reports a contact sends me into an Excel ledger"
-version: 1.0.0
+version: 1.1.0
 author: "刘君炫"
 ---
 
@@ -29,17 +29,20 @@ author: "刘君炫"
 | 读数据 | 微信 4.x 本地 SQLCipher 加密库，**只读**，不改写任何微信数据 |
 | 微信状态 | **运行中即可读**（含 WAL 增量），无需退出微信 |
 | 跨平台 | macOS（内存扫描 + LLDB hook）/ Windows（纯内存扫描） |
-| 产物 | Excel 5 工作表，公式由表格引擎真实计算并带缓存值 |
+| 产物 | Excel 5 工作表，公式带缓存值（预览器可直接显示） |
 | 数据源 | 群聊与联系人均可，可同时配置多个（上限 10 个） |
 
 ## 前置条件
 
 1. 微信 4.x 已安装并**已登录**
-2. `wx-cli` 已安装并完成一次取钥（`wx init`）
-3. WorkBuddy 主进程运行中（Excel 生成依赖其表格引擎）
-4. Node >= 20.6
+2. `wx-cli` **>= 0.6.0** 已安装并完成一次取钥（`wx init`）
+3. Python 3.9+ 与 `openpyxl`
 
-未装 wx-cli 见 `references/setup-macos.md` 或 `references/setup-windows.md`。
+> 不再需要 Node、WorkBuddy 表格引擎或 `buildxlsx.mjs`——Excel 由 openpyxl 直写。
+> WorkBuddy 表格引擎仅用于可选的公式重算（不可用时自动改用内置计算）。
+
+未装 wx-cli 见 `references/setup-macos.md` 或 `references/setup-windows.md`
+（主仓库 `botiverse/wx-cli` 已转 private，文档已给出公开镜像与多源回退顺序）。
 
 ---
 
@@ -60,6 +63,16 @@ author: "刘君炫"
 | 2 | 每个数据源包含**哪些项目**？各项目的**匹配关键词**？ | 归类靠关键词，漏配则大量记录落入「（未归类）」 | `scripts/suggest_projects.py` |
 | 3 | 台账**标题**叫什么？ | 写入 Excel 标题行 | 直接问用户 |
 | 4 | **统计窗口**多少天（滚动）？ | 决定扫描的日期范围 | 直接问用户，建议 7 |
+
+### 补充确认：子项归属
+
+项目识别有**领域知识门槛**，脚本无法自动推断：同一座桥 / 同一条线属于哪个标段，
+往往只能从报送人或日报标题判断（例如「大寮口桥」属 S337 二标、
+「大埔桥」属提升西的西山线子项）。
+
+`suggest_projects.py` 会给出候选，但**必须向用户确认子项归属**：
+「这些子项（桥 / 线 / 涵闸）分别归入哪个项目？」
+未确认就自动采用会让整份台账的项目归类出错。
 
 ### 第 1 问：数据源
 
@@ -96,12 +109,13 @@ python3 scripts/suggest_projects.py "<源名称>" --days 30
 
 | 置信度 | 识别来源 | 处理方式 |
 |---|---|---|
-| 高 | 段落标题，如「一、XX项目今日完成情况」 | 通常可直接采用，仍需用户确认 |
-| 中 | 日报首行标题，如「XX工程施工日报」 | 需用户确认 |
+| 高 | 段落标题（如「一、XX项目今日完成情况」）或日报首行 `【…】` 标题 | 通常可直接采用，仍需用户确认 |
+| 中 | 日报首行（非 `【】` 形式） | 需用户确认 |
 | 低 | 正文后缀短语，如「XX桥」「XX标段」 | **必须人工甄别**，含噪音 |
 
-脚本已过滤常见噪音（段落类别名、时间词、日期前缀、字段名），并会把低置信度候选
-标注为「可能是 XXX 的片段」。但**低置信度候选仍需用户判断**，不要自动采用。
+脚本已过滤常见噪音（段落类别名、时间词、日期前缀、字段名），并会：
+把低置信度候选标注为「可能是 XXX 的片段」、把「数字+名词」片段（如「15号涵闸」）
+降权标注为构筑物编号。**但低置信度候选仍需用户判断**，不要自动采用。
 
 确认后，为每个项目补齐关键词：项目全称 + 群内实际写法（简称、标段号、常见错别字）。
 关键词**顺序即优先级**，靠前的项目优先匹配。
@@ -190,10 +204,15 @@ python3 scripts/setup_wizard.py --out ./config
 python3 scripts/check_health.py
 ```
 
-退出码：`0` 健康 / `2` 密钥失效 / `3` 微信未运行 / `4` wx-cli 缺失 / `5` 其他。
+退出码：`0` 健康 / `2` 密钥失效 / `3` 微信未运行 / `4` wx-cli 缺失或版本过旧 / `5` 其他。
 
-微信版本变更只报**警告**不阻断——小版本更新未必重置密钥，是否真失效以
-`wx doctor` 的 SQLCipher 校验为准。
+判定口径：
+
+- **微信版本读不到只报警告，不阻断**（微信装在非默认路径时探测会失败，但链路可能健康）
+- **微信版本变更只报警告，不阻断**——小版本更新未必重置密钥
+- 密钥是否真失效，一律以 `wx doctor` 的 SQLCipher 校验为准
+- `wx doctor` 按**三个关键项**结构化判定（数据库密钥 / 关键分片密钥 / SQLCipher 在线打开），
+  `daemon 状态` 显示 ✗ 不算失败（空闲退出会自动拉起）
 
 ### 2. 生成台账
 
@@ -203,6 +222,12 @@ python3 scripts/run_daily.py --config ledger.config.json --out ./台账输出
 
 可选 `--days N` 覆盖 `window_days`；`--skip-health` 仅调试用。
 
+**调关键词时用 `--dry-run`**——只导出+解析，输出归类分布与未归类占比，不生成 Excel：
+
+```bash
+python3 scripts/run_daily.py --config ledger.config.json --out ./台账输出 --dry-run
+```
+
 ### 3. 复核「（未归类）」占比
 
 无法匹配任何项目关键词的记录会归入「**（未归类）**」，在明细表与汇总表中都单独成行
@@ -210,6 +235,13 @@ python3 scripts/run_daily.py --config ledger.config.json --out ./台账输出
 
 **首次跑完后主动检查这一行的占比**：若明显偏高，说明项目关键词覆盖不足，
 应回到第 2 问，让用户补充群内实际写法（简称、错别字、标段号）后重跑。
+
+### 4. 留意解析自检告警
+
+`build_materials.py` 会输出两类提示，**不要忽略**：
+
+- **解析自检告警**：某条日报的正文条目数明显多于解析出的条数 → 可能漏解析，需核对「原文」列
+- **「本期无记录」提示**：配置了但本期无记录的项目 → 是真的没有数据，不是漏数据
 
 ---
 
@@ -227,6 +259,9 @@ python3 scripts/run_daily.py --config ledger.config.json --out ./台账输出
 
 「原文」列保留微信原始文本，**任何一行都可逐条回溯核对**——这是台账可审计的关键。
 
+「总表汇总」的说明区会自动写入**工程量字段填充率**（计划/实际/累计/设计/完成率），
+填充率偏低属数据源问题（群内未按固定格式报送），可据此推动报送规范化。
+
 照片固定只建**编号索引**，不导出图片文件（微信图片消息缺可关联的文本上下文，
 无法可靠归集到具体项目）。用户若要求导出照片原图，需说明当前版本不支持。
 
@@ -234,22 +269,29 @@ python3 scripts/run_daily.py --config ledger.config.json --out ./台账输出
 
 ## 每日定时
 
-WorkBuddy 自动化任务（**不能用系统 cron/launchd**，Excel 生成依赖 WorkBuddy 表格引擎）：
+WorkBuddy 自动化任务（**不能用系统 cron/launchd**，需 wx-cli 与微信进程协同）：
 
 - 建议 **22:30** 或更晚。施工日报报送集中在 19–22 时，21:00 触发会漏掉尾批日报
-- 任务提示词里要求：失败不重试超过 1 次，直接汇报原因
-- 每次运行前先跑 `check_health.py`，异常时按下方处置顺序汇报，不要静默失败
+- 自动化提示词应包含：
+  - 每次运行前先跑 `check_health.py`
+  - **失败不重试超过 1 次**，直接汇报原因
+  - 区分三类失败原因：**密钥失效**（退出码 2）/ **微信未运行**（退出码 3）/
+    **本期无消息**（导出为空），不要笼统报「失败」
 
 ## 故障排查
 
 | 现象 | 原因 | 处置 |
 |---|---|---|
 | `找不到联系人` | 用了群名而非备注名 | 用 `discover_sources.py` 查到的 `name` 原样填入 |
-| `密钥不匹配` / `file is not a database` | 微信重装或大版本更新，DB 密钥已变 | 重跑取钥（macOS 重跑提取脚本 / Windows 管理员 `wx init`） |
+| `密钥不匹配` / `file is not a database` | 微信重装或大版本更新，DB 密钥已变 | 重跑取钥（macOS 重跑提取脚本 / Windows 先普通权限 `wx init`） |
 | `微信版本已变更` 警告 | 微信升级过 | 先看 `wx doctor`：通过则继续，未通过则重新取钥 |
-| `表格引擎未运行` | WorkBuddy 未启动 | 打开 WorkBuddy 后重跑 |
+| 「无法读取微信版本」警告 | 微信装在非默认路径 | 不阻断，忽略即可；密钥有效性以 `wx doctor` 为准 |
+| `unrecognized subcommand 'doctor'` | 装了 < 0.6.0 的旧镜像 | 升级 wx-cli 到 >= 0.6.0（见 setup 文档多源回退） |
+| 安装命令 404 | 主仓库已转 private | 改用 `jackwener/wx-cli-again` 镜像 |
+| 脚本无输出、卡住被杀 | wx-daemon 继承管道句柄 | 已由 `_wxio.py` 修复（v1.1.0+） |
 | `导出结果为空` | 微信未登录，或该期间该源无消息 | 登录微信 / 确认日期范围 |
 | 「（未归类）」占比过高 | 项目关键词覆盖不足 | 回到第 2 问，补充群内实际写法 |
+| 解析自检告警 | 日报格式特殊导致漏解析 | 核对「原文」列，必要时补关键词 |
 | 数量列大量空白 | 原始日报只写文字不写工程量 | 属数据源问题，非解析缺陷；推动群内按固定格式报送 |
 
 **微信异常时的处置顺序**：先确认微信能正常登录 → 重装微信（如闪退/无法登录）→ 重跑取钥脚本。
@@ -258,21 +300,32 @@ WorkBuddy 自动化任务（**不能用系统 cron/launchd**，Excel 生成依�
 
 1. **只读**——任何环节都不得写微信数据目录
 2. `wx history` **必须用 `discover_sources.py` 输出的名称**（备注名优先）
-3. Windows 取钥需**管理员 PowerShell**；macOS 需本机 GUI 终端 + `sudo`
+3. 取钥：Windows **先用普通权限**，提取 0 个密钥再提权；macOS 需本机 GUI 终端 + `sudo`
 4. 不得为取钥而关闭 SIP 或重签原版微信（会打乱 TCC 权限、公众号与截图可能异常）
 5. 中间文件写入输出目录的 `.work/`，不污染 Skill 目录
 6. **不要替用户决定数据源与项目清单**——必须先提问确认（见「首次使用」）
 7. 不要把真实群名、人名、项目名硬编码进脚本；一律走配置文件
+8. **所有调用 wx-cli 的脚本必须复用 `scripts/_wxio.py`**——不要各自实现 `subprocess.run`，
+   Windows 上管道捕获会因 wx-daemon 继承句柄而永久挂起
 
 ## 脚本清单
 
 | 文件 | 职责 |
 |---|---|
+| `scripts/_wxio.py` | 跨平台命令执行层：临时文件重定向（规避 daemon 管道挂起）+ 统一编码 + 版本/命令集探测 |
 | `scripts/discover_sources.py` | 列出可用群聊/联系人，可选逐个验证能否导出 |
-| `scripts/suggest_projects.py` | 从近期消息识别候选项目名（三档置信度 + 噪音过滤 + 片段检测） |
+| `scripts/suggest_projects.py` | 从近期消息识别候选项目名（三档置信度 + 噪音过滤 + 片段/编号检测） |
 | `scripts/setup_wizard.py` | 交互式配置向导，生成 `ledger.config.json` |
-| `scripts/check_health.py` | 跨平台健康检查：微信版本/进程/密钥/wx doctor |
-| `scripts/run_daily.py` | 总控：健康检查 → 逐源导出 → 解析 → 生成 → 清理 |
-| `scripts/parse_daily.py` | 日报解析器：项目归类、段落识别、桩号与工程量提取 |
-| `scripts/build_materials.py` | 素材构建：产出 5 个 JSON |
-| `scripts/ledger.spec.mjs` | Excel 声明式构建 spec（环境变量驱动，无硬编码路径） |
+| `scripts/check_health.py` | 跨平台健康检查：wx-cli 版本/微信版本/进程/密钥/wx doctor |
+| `scripts/run_daily.py` | 总控：健康检查 → 逐源导出 → 解析 → 生成 → 清理（支持 `--dry-run`） |
+| `scripts/parse_daily.py` | 日报解析器：项目归类、段落识别、桩号与工程量提取、漏解析自检 |
+| `scripts/build_materials.py` | 素材构建：产出 5 个 JSON + 解析告警与「本期无记录」提示 |
+| `scripts/build_xlsx.py` | Excel 构建器（openpyxl 直写，5 工作表 + 跨表公式 + 缓存值注入） |
+| `scripts/ledger.spec.mjs` | 旧版 Excel spec（仅作参考，v1.1.0 起不再被调用） |
+
+## 版本记录
+
+| 版本 | 变更 |
+|---|---|
+| 1.1.0 | Windows 首次实机部署反馈整改：新增 `_wxio.py`（修 daemon 管道挂起）、`build_xlsx.py`（openpyxl 直写，去 `buildxlsx.mjs` 硬依赖）；健康检查版本读不到不再阻断、doctor 改关键项判定、新增 wx-cli 版本与命令集探测；修复日报段落标题只含项目名时整段丢失、施工内容被清空；安装文档改多源回退（主仓库已转 private）；新增 `--dry-run`、解析自检告警、「本期无记录」提示、数据质量填充率 |
+| 1.0.0 | 首次发布 |

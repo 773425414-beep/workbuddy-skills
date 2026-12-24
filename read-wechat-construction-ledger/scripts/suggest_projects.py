@@ -23,10 +23,12 @@ import datetime
 import json
 import os
 import re
-import shutil
-import subprocess
 import sys
 from collections import Counter, OrderedDict
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+import _wxio  # noqa: E402
 
 # 段落标题关键词（与 parse_daily.py 保持一致）
 SEC_TODAY = ["今日完成情况", "本日施工情况", "今日计划完成", "今日施工内容",
@@ -75,35 +77,20 @@ STOP_EXACT = {"工程", "项目", "标段", "大桥", "小桥", "中桥", "水�
 
 
 def find_wx():
-    env = os.environ.get("WX_BIN")
-    if env and os.path.isfile(env):
-        return env
-    hit = shutil.which("wx")
-    if hit:
-        return hit
-    home = os.path.expanduser("~")
-    for c in (os.path.join(home, ".local", "bin", "wx"),
-              os.path.join(home, ".local", "bin", "wx.exe"),
-              os.path.join(os.environ.get("LOCALAPPDATA", ""), "wx-cli", "wx.exe")):
-        if c and os.path.isfile(c):
-            return c
-    return None
+    return _wxio.find_wx()
 
 
 def fetch(wx, name, days):
+    """导出近期消息。走 _wxio 临时文件重定向，避免 wx-daemon 继承管道句柄挂起。"""
     today = datetime.date.today()
     since = (today - datetime.timedelta(days=days)).isoformat()
     until = (today + datetime.timedelta(days=1)).isoformat()
+    rc, out, err = _wxio.run([wx, "history", name, "--since", since, "--until", until,
+                              "-n", "20000", "--json"], timeout=900)
+    if rc != 0:
+        return None, (err or out).strip()
     try:
-        p = subprocess.run([wx, "history", name, "--since", since, "--until", until,
-                            "-n", "20000", "--json"],
-                           capture_output=True, text=True, timeout=900)
-    except Exception as e:  # noqa: BLE001
-        return None, str(e)
-    if p.returncode != 0:
-        return None, (p.stderr or p.stdout).strip()
-    try:
-        return json.loads(p.stdout).get("messages", []), None
+        return json.loads(out).get("messages", []), None
     except json.JSONDecodeError as e:
         return None, "JSON 解析失败: %s" % e
 
@@ -141,6 +128,15 @@ def is_noise(s):
     if re.fullmatch(r"[\d\W]+", s):
         return True
     return False
+
+
+# 「数字 + 名词」片段（如「15号涵闸」「3号墩」）多为构筑物编号而非项目名，
+# 低置信度候选里应降权，避免淹没真正的项目名。
+RE_NUMBERED_FRAGMENT = re.compile(r"^\d+\s*[号#栋座跨联]\s*\S*$")
+
+
+def is_numbered_fragment(s):
+    return bool(RE_NUMBERED_FRAGMENT.match(s))
 
 
 def extract(messages):
@@ -188,8 +184,23 @@ def extract(messages):
             if proj and not is_noise(proj):
                 add(proj, "high", line)
 
-        # 中置信度：日报首行
+        # 高置信度：日报首行【…】标题里的工程名（E4）
+        # 真正有效的项目名多来自首行【】标题，权重应高于正文后缀短语。
         first = lines[0]
+        mb = re.search(r"【(.+?)】", first)
+        if mb:
+            inner = mb.group(1)
+            # 剥掉日期等前缀后取工程名
+            inner = re.sub(r"\d{4}\s*[.\-/年]\s*\d{1,2}\s*[.\-/月]\s*\d{1,2}\s*日?", "", inner)
+            for suf in ("施工日报", "日报", "施工情况", "完成情况", "汇报"):
+                if suf in inner:
+                    inner = inner.split(suf)[0]
+                    break
+            inner = clean_candidate(inner)
+            if inner and not is_noise(inner):
+                add(inner, "high", first)
+
+        # 中置信度：日报首行
         for suf in ("施工日报", "日报", "施工情况", "今日完成情况", "汇报"):
             if suf in first:
                 head = clean_candidate(first.split(suf)[0])
@@ -204,6 +215,10 @@ def extract(messages):
         text = (m.get("content") or "")[:400]
         for mm in RE_SUFFIX.finditer(text):
             add(mm.group(1), "low", text)
+
+    # 数字+名词片段标记（E4：供输出时降权展示）
+    for name, v in cand.items():
+        v["numbered_fragment"] = is_numbered_fragment(name)
 
     return cand, n_report
 
@@ -243,8 +258,11 @@ def main():
             if (other != name and len(other) > len(name) and name in other
                     and rank[ov["confidence"]] < rank["low"]):
                 v["fragment_of"].append(other)
+    # 排序：置信度 → 数字片段降权 → 出现次数
     rows = sorted(cand.items(),
-                  key=lambda kv: (rank[kv[1]["confidence"]], -kv[1]["count"]))[:a.top]
+                  key=lambda kv: (rank[kv[1]["confidence"]],
+                                  bool(kv[1].get("numbered_fragment")),
+                                  -kv[1]["count"]))[:a.top]
 
     if a.json:
         print(json.dumps({
@@ -255,7 +273,8 @@ def main():
             "candidates": [
                 {"name": k, "count": v["count"],
                  "confidence": v["confidence"], "samples": v["samples"],
-                 "fragment_of": v.get("fragment_of", [])}
+                 "fragment_of": v.get("fragment_of", []),
+                 "numbered_fragment": bool(v.get("numbered_fragment"))}
                 for k, v in rows
             ],
         }, ensure_ascii=False, indent=2))
@@ -277,13 +296,18 @@ def main():
         print("  %2d. [%s] %-24s 出现 %d 次" % (i, label[v["confidence"]], name, v["count"]))
         if v.get("fragment_of"):
             print("        ⚠ 可能是「%s」的片段" % "」「".join(v["fragment_of"][:2]))
+        if v.get("numbered_fragment"):
+            print("        ⚠ 数字+名词片段，多为构筑物编号而非项目名")
         for s in v["samples"][:1]:
             print("        例：%s" % s.replace("\n", " "))
     print()
     print("说明：")
-    print("  [高] 来自段落标题，可直接采用")
+    print("  [高] 来自段落标题或日报首行【】标题，可直接采用")
     print("  [中] 来自日报首行，建议核对")
     print("  [低] 来自正文后缀短语，含噪音，必须人工甄别")
+    print()
+    print("提示：子项归属（哪座桥 / 哪条线属于哪个标段）无法自动推断，")
+    print("      需结合报送人与日报标题人工确认后写入 projects 关键词。")
     print()
     print("下一步：把确认后的项目名与关键词写入 ledger.config.json 的 sources[].projects")
     return 0

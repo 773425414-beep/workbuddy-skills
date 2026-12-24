@@ -3,13 +3,18 @@
 """施工台账每日生成总控（macOS / Windows / Linux 通用）。
 
 链路：健康检查 → wx 导出群消息 → parse_daily.py 解析 → build_materials.py 出素材
-      → buildxlsx.mjs 调 editor_sdk 生成 xlsx（公式门禁 + AIGC 打标）
+      → build_xlsx.py（openpyxl 直写）生成 xlsx
+
+Excel 生成走 **openpyxl 直写**（scripts/build_xlsx.py），不依赖 WorkBuddy 内部的
+``buildxlsx.mjs`` —— 该脚本在 sheetagent 各版本间反复出现/消失（5.12.3 已移除、
+5.13.x 又回来），把它作为唯一入口会让技能随宿主升级而失效。
 
 用法：
     python3 run_daily.py                    # 用配置文件的 window_days（默认 7）
     python3 run_daily.py --days 30          # 指定滚动窗口
     python3 run_daily.py --config my.json   # 指定配置文件
     python3 run_daily.py --out D:\\台账     # 指定输出目录
+    python3 run_daily.py --dry-run          # 只导出+解析，输出归类分布，不生成 Excel
 
 退出码：
     0 成功 / 2 密钥失效 / 3 微信未运行 / 4 wx-cli 缺失 / 5 其他异常 / 6 构建失败
@@ -20,11 +25,13 @@ import glob
 import json
 import os
 import shutil
-import subprocess
 import sys
 import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+import _wxio  # noqa: E402
+
 HOME = os.path.expanduser("~")
 IS_WIN = sys.platform.startswith("win")
 
@@ -68,44 +75,29 @@ def log(msg=""):
 
 
 def run(cmd, env=None, timeout=600, cwd=None):
-    """执行命令，返回 (returncode, stdout, stderr)。"""
-    try:
-        p = subprocess.run(cmd, capture_output=True, text=True,
-                           timeout=timeout, env=env, cwd=cwd)
-        return p.returncode, p.stdout or "", p.stderr or ""
-    except FileNotFoundError:
-        return 127, "", "command not found: %s" % cmd[0]
-    except subprocess.TimeoutExpired:
-        return 124, "", "timeout after %ss" % timeout
-    except Exception as e:  # noqa: BLE001
-        return 1, "", str(e)
+    """执行命令，返回 (returncode, stdout, stderr)。
+
+    走 _wxio 的临时文件重定向：Windows 上 wx-daemon 会继承父进程的
+    stdout/stderr 管道句柄且长期不关闭，用管道捕获会永久阻塞。
+    """
+    return _wxio.run(cmd, timeout=timeout, cwd=cwd, env=env)
 
 
 def find_wx():
-    env = os.environ.get("WX_BIN")
-    if env and os.path.isfile(env):
-        return env
-    hit = shutil.which("wx")
-    if hit:
-        return hit
-    for c in (os.path.join(HOME, ".local", "bin", "wx"),
-              os.path.join(HOME, ".local", "bin", "wx.exe"),
-              os.path.join(os.environ.get("LOCALAPPDATA", ""), "wx-cli", "wx.exe")):
-        if c and os.path.isfile(c):
-            return c
-    return None
+    return _wxio.find_wx()
 
 
-def find_buildxlsx():
-    """动态定位 buildxlsx.mjs（版本号目录会变，取最新一个）。"""
-    env = os.environ.get("BUILDXLSX")
-    if env and os.path.isfile(env):
-        return env
-    pat = os.path.join(HOME, ".workbuddy", "plugins", "cache", "workbuddy-builtin",
-                       "workbuddy-sheetagent", "*", "skills", "workbuddy-sheet-generation",
-                       "scripts", "buildxlsx.mjs")
-    hits = sorted(glob.glob(pat))
-    return hits[-1] if hits else None
+def check_deps():
+    """依赖自检（E3）：openpyxl 缺失时给出明确的安装命令，而不是构建阶段才报错。
+
+    返回 (是否齐全, 缺失列表)。
+    """
+    missing = []
+    try:
+        import openpyxl  # noqa: F401
+    except ImportError:
+        missing.append("openpyxl")
+    return (not missing), missing
 
 
 def engine_port():
@@ -200,13 +192,15 @@ def process_source(idx, total, src, ctx):
         return False, "解析失败"
 
     # 空数据保护：0 条工序记录时不构建 Excel。
-    # spec 的合计行区间由项目数推导，项目数为 0 时会生成 SUM(B8:B7) 这类
+    # 合计行区间由项目数推导，项目数为 0 时会生成 SUM(B8:B7) 这类
     # 倒置区间，引擎算不出结果。
     detail_json = os.path.join(mat, "工序明细.json")
     try:
         with open(detail_json, encoding="utf-8") as f:
-            n_detail = len(json.load(f))
+            detail_rows = json.load(f)
+        n_detail = len(detail_rows)
     except Exception:  # noqa: BLE001
+        detail_rows = []
         n_detail = -1
     if n_detail == 0:
         log("[!] 该数据源在统计期间内没有可归类的施工记录，跳过生成")
@@ -214,6 +208,26 @@ def process_source(idx, total, src, ctx):
         return False, "无施工记录"
     if n_detail > 0:
         log("[✓] 工序明细 %d 行" % n_detail)
+
+    # ── dry-run：只到解析为止，输出归类分布（调关键词时无需每次跑完整链路）──
+    if ctx.get("dry_run"):
+        log("[i] dry-run：跳过 Excel 生成，归类分布如下")
+        from collections import Counter
+        by_proj = Counter(x.get("项目") or "（未归类）" for x in detail_rows)
+        by_cat = Counter(x.get("类别") or "" for x in detail_rows)
+        total = len(detail_rows)
+        log("    按类别：")
+        for cat, n in by_cat.most_common():
+            log("      %-10s %4d  %5.1f%%" % (cat, n, 100.0 * n / total))
+        log("    按项目：")
+        for proj, n in by_proj.most_common():
+            log("      %-30s %4d  %5.1f%%" % (proj[:30], n, 100.0 * n / total))
+        uncls = by_proj.get("（未归类）", 0)
+        if uncls:
+            log("    ⚠ 未归类 %d 条（%.1f%%）—— 偏高时请补充项目关键词"
+                % (uncls, 100.0 * uncls / total))
+        log("")
+        return True, "dry-run"
 
     # 生成
     env2 = dict(os.environ)
@@ -223,8 +237,7 @@ def process_source(idx, total, src, ctx):
     env2["LEDGER_TITLE"] = ctx["title"]
     env2["SOURCE_DESC"] = "微信%s「%s」" % (
         "群" if src.get("kind") == "group" else "会话", name)
-    rc, out_s, err_s = run([ctx["node"], ctx["buildxlsx"],
-                            os.path.join(HERE, "ledger.spec.mjs"), out],
+    rc, out_s, err_s = run([sys.executable, os.path.join(HERE, "build_xlsx.py"), out],
                            env=env2, timeout=900)
     log(out_s.rstrip())
     if err_s.strip():
@@ -245,6 +258,8 @@ def main():
     ap.add_argument("--out", default="")
     ap.add_argument("--skip-health", action="store_true",
                     help="跳过健康检查（仅调试用）")
+    ap.add_argument("--dry-run", action="store_true",
+                    help="只导出+解析，输出归类分布与未归类占比，不生成 Excel")
     a = ap.parse_args()
 
     cfg = load_config(a.config)
@@ -317,33 +332,35 @@ def main():
     if not wx:
         log("[✗] 未找到 wx 命令")
         return 4
-    buildxlsx = find_buildxlsx()
-    if not buildxlsx:
-        log("[✗] 未找到 buildxlsx.mjs（WorkBuddy 表格引擎脚本）")
-        log("    请确认 WorkBuddy 已安装 workbuddy-sheetagent 插件")
-        return 5
-    node = shutil.which("node")
-    if not node:
-        log("[✗] 未找到 node（buildxlsx 需要 Node >= 20.6）")
+    ok_deps, missing = check_deps()
+    if not ok_deps:
+        log("[✗] 缺少 Python 依赖：%s" % "、".join(missing))
+        log("    安装：%s -m pip install %s"
+            % ("python" if IS_WIN else "python3", " ".join(missing)))
+        log("    （openpyxl 是 Excel 直写的唯一依赖，无其他重依赖）")
         return 6
-    port = engine_port()
-    if not port_listening(port):
-        log("[✗] 表格引擎未运行（127.0.0.1:%d）" % port)
-        log("    需先启动 WorkBuddy 主进程")
-        return 5
     log("[✓] wx          : %s" % wx)
-    log("[✓] buildxlsx   : %s" % buildxlsx)
-    log("[✓] 表格引擎    : 127.0.0.1:%d" % port)
+    log("[✓] openpyxl    : 已安装")
+    if a.dry_run:
+        log("[i] dry-run 模式：只导出+解析，不生成 Excel")
+    else:
+        # 表格引擎仅用于公式重算（可选）：不可用时 build_xlsx.py 会改用内置计算
+        port = engine_port()
+        if port_listening(port):
+            log("[✓] 表格引擎    : 127.0.0.1:%d（公式重算可用）" % port)
+        else:
+            log("[i] 表格引擎    : 未运行 —— 公式缓存值改由内置计算补齐（不影响产物）")
     log("")
 
     # ── 3. 逐源处理 ──
     log("── 3/4 逐源生成 ──")
     ctx = {
-        "wx": wx, "buildxlsx": buildxlsx, "node": node,
+        "wx": wx,
         "stamp": stamp, "since": since, "until": until, "today": today,
         "outdir": outdir, "work": work, "rawdir": rawdir,
         "config": a.config,
         "title": cfg.get("ledger_title") or "施工台账总表",
+        "dry_run": a.dry_run,
     }
     ok_list, fail_list = [], []
     for i, src in enumerate(sources, 1):

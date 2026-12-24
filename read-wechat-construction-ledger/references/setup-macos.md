@@ -8,16 +8,58 @@
 
 ## 安装 wx-cli
 
-```bash
-# 方式一：官方安装脚本
-curl -fsSL https://raw.githubusercontent.com/botiverse/wx-cli/main/install.sh | sh
+### ⚠ 主仓库可能已不可达
 
-# 方式二：手动下载
-gh release download -R botiverse/wx-cli -p 'wx-macos-arm64' -O ~/.local/bin/wx
+原主仓库 `botiverse/wx-cli` **已转为 private**，匿名访问全部 404
+（raw 安装脚本、API、release 均不可达）。npm 上的 `@jackwener/wx-cli`
+也已是 1.2 KB 空壳包。**不要把任何单一 URL 当作唯一入口**——
+按下面顺序逐个尝试。
+
+### 多源回退顺序
+
+| 优先级 | 来源 | 说明 |
+|---|---|---|
+| 1 | `jackwener/wx-cli-again` | 公开镜像，release 提供 5 平台二进制，v0.6.4 |
+| 2 | `hum0r23/wx-cli` | 公开，但**仅 v0.3.0，缺 `doctor`/`key` 子命令**，不建议 |
+| 3 | 本机已有 | 装过就跳过，`wx --version` 确认 |
+
+### 方式一：直接下载二进制（推荐）
+
+```bash
+mkdir -p ~/.local/bin
+# 换版本前先删旧文件！否则 -C - 会把旧文件当前缀续传，产生损坏二进制
+rm -f ~/.local/bin/wx
+
+# Apple Silicon
+curl -fL -C - --retry 5 -o ~/.local/bin/wx \
+  https://github.com/jackwener/wx-cli-again/releases/download/v0.6.4/wx-macos-arm64
+
+# Intel 机型把上面 URL 末尾换成 wx-macos-x86_64
 chmod +x ~/.local/bin/wx
 ```
 
-Intel 机型用 `wx-macos-x86_64`。装完确认 `wx --version`。
+> **踩坑提醒**：`curl -C -` 是「续传」，换版本时若不先删旧文件，
+> 会把旧版残留字节当前缀接上新版，得到损坏二进制。
+
+装完**双重确认**（只看命令返回 0 不够）：
+
+```bash
+wx --version     # 期望 0.6.4
+wx doctor        # 期望关键项全 ✓
+```
+
+### 方式二：命令行工具（已装 gh 时）
+
+```bash
+gh release download v0.6.4 -R jackwener/wx-cli-again \
+  -p 'wx-macos-arm64' -O ~/.local/bin/wx
+chmod +x ~/.local/bin/wx
+```
+
+### 版本要求
+
+**最低 0.6.0**。低于此版本的镜像缺 `doctor` / `key` 子命令，
+`check_health.py` 会明确报「wx-cli 版本过旧或非官方镜像」并提示升级。
 
 ## 取钥（官方路径，优先）
 
@@ -70,12 +112,39 @@ chflags -R nouchg /tmp/wx-probe && rm -rf /tmp/wx-probe
 ## 验证
 
 ```bash
-wx doctor        # 期望「全部检查通过」
+wx doctor        # 期望三个关键项全 ✓
 wx sessions      # 应能看到最近会话
 ```
 
-`wx doctor` 关键项：数据库密钥数量、关键分片（聊天/session/contact）齐全、
-SQLCipher 在线打开 session.db OK。
+`wx doctor` 关注三个关键项：**数据库密钥**数量、**关键分片**（聊天/session/contact）齐全、
+**SQLCipher 在线打开** session.db OK。
+
+> `daemon 状态` 一项显示 ✗ **不算失败**——daemon 空闲退出会自动拉起，
+> `check_health.py` 已把它排除在判定之外，仅作信息展示。
+
+## Excel 生成
+
+**openpyxl 直写**，不依赖 WorkBuddy 内部的 `buildxlsx.mjs`
+（该脚本在 sheetagent 各版本间反复出现/消失，5.12.3 已移除）。
+
+依赖只有 `openpyxl`：
+
+```bash
+python3 -m pip install openpyxl
+```
+
+公式缓存值按三级降级补齐：`recalc.py`（editor_sdk 引擎）→ **内置计算**（默认主路径，
+无需外部依赖）→ 都没有则由 Excel/Numbers 打开时自动重算。
+
+```bash
+python3 scripts/run_daily.py --config ledger.config.json --out ./台账输出
+
+# 只看归类分布、不生成 Excel（调关键词时用）
+python3 scripts/run_daily.py --config ledger.config.json --out ./台账输出 --dry-run
+```
+
+> 旧方案用 `formulas` 纯 Python 引擎重算，但它依赖 numpy / scipy / schedula，
+> 安装约 11 分钟且无进度反馈。新方案改用内置计算，**无需安装**。
 
 ## 数据路径
 
