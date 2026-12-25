@@ -2,9 +2,9 @@
 name: read-wechat-construction-ledger
 display_name: 读取微信记录生成施工台账
 display_name_en: WeChat Construction Ledger
-description: "读取微信聊天记录中的施工日报，自动生成施工台账（Excel 多工作表）。适用于「整理微信施工日报」「生成施工台账」「每天自动做施工台账」「捕捉群消息生成台账」「读取微信记录做台账」「读取群里发的施工日志/周报/报告单」等场景。支持 macOS 与 Windows，覆盖微信 4.x 本地 SQLCipher 数据库读取、日报结构化解析、工序级明细与项目级汇总、照片编号索引、群内文件附件（PDF/Word/Excel）内容解析、每日定时生成。首次使用必须先向用户确认数据源（群聊/联系人名称）与项目清单，不得使用默认值代替。触发词：施工台账、施工日报、微信群日报、微信记录、工程量台账、每日台账。"
-description_zh: "读取微信群聊或联系人中的施工日报，自动解析生成含 6 个工作表的 Excel 施工台账，覆盖工序明细、项目汇总、照片索引与群内文件附件内容。首次使用会先向你确认要提取哪些会话与项目。"
-description_en: "Reads construction daily reports from WeChat chats and generates a structured Excel ledger with six worksheets, covering process details, per-project summaries, a photo index and the content of file attachments (PDF/Word/Excel). It asks which chats and projects to include before the first run."
+description: "读取微信聊天记录中的施工日报，自动生成施工台账（Excel 多工作表）。适用于「整理微信施工日报」「生成施工台账」「每天自动做施工台账」「捕捉群消息生成台账」「读取微信记录做台账」「读取群里发的施工日志/周报/报告单」等场景。支持 macOS 与 Windows，覆盖微信 4.x 本地 SQLCipher 数据库读取、日报结构化解析、工序级明细与项目级汇总、照片编号索引、群内文件附件（PDF/Word/Excel）内容解析、未落盘文件发现与过期倒计时、每日定时生成。首次使用必须先向用户确认数据源（群聊/联系人名称）与项目清单，不得使用默认值代替。触发词：施工台账、施工日报、微信群日报、微信记录、工程量台账、每日台账。"
+description_zh: "读取微信群聊或联系人中的施工日报，自动解析生成含 6 个工作表的 Excel 施工台账，覆盖工序明细、项目汇总、照片索引与群内文件附件内容，并标出未落盘文件的服务端过期倒计时。首次使用会先向你确认要提取哪些会话与项目。"
+description_en: "Reads construction daily reports from WeChat chats and generates a structured Excel ledger with six worksheets, covering process details, per-project summaries, a photo index and the content of file attachments (PDF/Word/Excel), and flags attachments that were never downloaded with their server-side expiry countdown. It asks which chats and projects to include before the first run."
 examples_zh:
   - "整理微信群里的施工日报，生成近 7 天施工台账"
   - "把群里发的施工日志、周报、报告单内容也读进台账"
@@ -15,7 +15,7 @@ examples_en:
   - "Also read the site logs, weekly reports and report forms sent as files in the group"
   - "Automatically build a ledger from the group reports every night"
   - "Organize the daily reports a contact sends me into an Excel ledger"
-version: 1.2.0
+version: 1.3.0
 author: "刘君炫"
 ---
 
@@ -72,6 +72,34 @@ author: "刘君炫"
 | 2 | 每个数据源包含**哪些项目**？各项目的**匹配关键词**？ | 归类靠关键词，漏配则大量记录落入「（未归类）」 | `scripts/suggest_projects.py` |
 | 3 | 台账**标题**叫什么？ | 写入 Excel 标题行 | 直接问用户 |
 | 4 | **统计窗口**多少天（滚动）？ | 决定扫描的日期范围 | 直接问用户，建议 7 |
+
+### 第 5 问：是否需要下载未落盘的群文件（必问）
+
+**每次运行前都要问，不要默认替用户决定。**
+
+群内发的文件如果没在微信里点开过，本地就没有，台账只能登记一条「未落盘」。
+技能可以查出**还剩几天能在微信里打开**（服务端 14 天后删除），但**下载需要用户授权**——
+落盘会往微信 `msg/file/` 目录写文件。
+
+问法示例：
+
+> 「本期群里有 N 个文件在本地没找到（微信里没点开过）。我可以：
+> A. 只报告哪些没落盘、还剩几天过期（不下载）
+> B. 尝试下载（会往微信 msg/file 目录写文件）
+> C. 跳过，只做施工记录台账
+> 选哪个？」
+
+对应参数：
+
+| 用户选择 | 参数 | 行为 |
+|---|---|---|
+| A 只报告 | `--fetch-files` | 列出未落盘文件 + 过期倒计时，不写任何文件 |
+| B 尝试下载 | `--fetch-files --fetch-download` | 尝试 CDN 直取；失败则列出需手动打开的清单 |
+| C 跳过 | 不加参数 | 只做工序台账 |
+
+**必须如实告知用户**：CDN 直取**当前不可用**（需要微信登录态票据，脚本无法构造，
+实测返回 404 / 403）。选 B 时脚本会尝试一次，失败后给出「在微信里点开哪个文件」的
+清单——**不要承诺一定能下载成功**。
 
 ### 补充确认：子项归属
 
@@ -277,7 +305,7 @@ python3 scripts/run_daily.py --config ledger.config.json --out ./台账输出 --
 | 项目日汇总 | 12 列：每项目每天一行，含完成摘要、计划摘要、人员/机械/材料、存在问题 |
 | 资源投入 | 5 列：人员/机械/材料分类 |
 | 照片索引 | 7 列：编号 `P{YYYYMMDD}-{local_id}`，可回微信定位原图 |
-| 文件附件 | 14 列：序号/日期/时间/报送人/文件名/扩展名/大小MB/**匹配级别**/**解析状态**/解析引擎/解析备注/内容摘要/**关键行**/本地路径 |
+| 文件附件 | 15 列：序号/日期/时间/报送人/文件名/扩展名/大小MB/**匹配级别**/**解析状态**/解析引擎/解析备注/内容摘要/**关键行**/本地路径/**服务端剩余天数** |
 
 「原文」列保留微信原始文本，**任何一行都可逐条回溯核对**——这是台账可审计的关键。
 
@@ -296,7 +324,23 @@ python3 scripts/run_daily.py --config ledger.config.json --out ./台账输出 --
 | `L1-精确` | 归一化核心名完全一致 | 可放心引用 |
 | `L2-包含` | 一方包含另一方 | 需人工确认「本地路径」 |
 | `L3-时间窗口` | 扩展名相同 + 时间接近 + 字符重叠 ≥60% | **必须人工确认**，误配风险最高 |
-| `未落盘` | 微信里没点开下载 | 在微信中打开该文件后重跑即可 |
+| `未落盘` | 微信里没点开下载 | 在微信中打开该文件后重跑即可；「服务端剩余天数」列给出还剩几天 |
+
+**「服务端剩余天数」列**（第 15 列）只对未落盘文件有值：微信服务端保留文件
+**14 天**（`media_expire_at` = 消息时间 + 14 天），过期即删除，再也下不到。
+小于 3 天会标红。已落盘文件该列为空——文件已在本地，过期与否不影响使用。
+
+查未落盘清单与倒计时（不下载）：
+
+```bash
+python3 scripts/fetch_files.py --raw <导出的.json>
+```
+
+尝试下载（**会往微信 `msg/file/` 写文件，需用户授权**）：
+
+```bash
+python3 scripts/fetch_files.py --raw <导出的.json> --download
+```
 
 | 解析状态 | 含义 |
 |---|---|
@@ -358,15 +402,21 @@ WorkBuddy 自动化任务（**不能用系统 cron/launchd**，需 wx-cli 与微
 ## 硬约束
 
 1. **只读**——任何环节都不得写微信数据目录，**包括文件附件**：
-   不移动、不重命名、不删除、不解压任何附件文件
+   不移动、不重命名、不删除、不解压任何附件文件。
+   **唯一例外**：用户明确授权下载（`--fetch-download`）时，把新文件写入
+   `msg/file/YYYY-MM/`，且**不覆盖同名已有文件**
 2. `wx history` **必须用 `discover_sources.py` 输出的名称**（备注名优先）
 3. 取钥：Windows **先用普通权限**，提取 0 个密钥再提权；macOS 需本机 GUI 终端 + `sudo`
 4. 不得为取钥而关闭 SIP 或重签原版微信（会打乱 TCC 权限、公众号与截图可能异常）
 5. 中间文件写入输出目录的 `.work/`，不污染 Skill 目录
 6. **不要替用户决定数据源与项目清单**——必须先提问确认（见「首次使用」）
-7. 不要把真实群名、人名、项目名硬编码进脚本；一律走配置文件
-8. **所有调用 wx-cli 的脚本必须复用 `scripts/_wxio.py`**——不要各自实现 `subprocess.run`，
+7. **不要替用户决定是否下载文件**——每次运行前必须问（见「第 5 问」），
+   且不得承诺下载一定成功
+8. 不要把真实群名、人名、项目名硬编码进脚本；一律走配置文件
+9. **所有调用 wx-cli 的脚本必须复用 `scripts/_wxio.py`**——不要各自实现 `subprocess.run`，
    Windows 上管道捕获会因 wx-daemon 继承句柄而永久挂起
+10. **不得绕过微信鉴权**——不做抓包、不 hook 运行时、不伪造登录态票据。
+    CDN 直取失败就如实报告并引导用户手动打开
 
 ## 脚本清单
 
@@ -381,13 +431,16 @@ WorkBuddy 自动化任务（**不能用系统 cron/launchd**，需 wx-cli 与微
 | `scripts/parse_daily.py` | 日报解析器：项目归类、段落识别、桩号与工程量提取、漏解析自检 |
 | `scripts/build_materials.py` | 素材构建：产出 5 个 JSON + 解析告警与「本期无记录」提示 |
 | `scripts/attachments.py` | 文件附件：定位 `msg/file` → 文件名归一化三级匹配 → 按扩展名解析正文与表格 → 产出 `文件附件索引.json` |
-| `scripts/build_xlsx.py` | Excel 构建器（openpyxl 直写，5 工作表 + 跨表公式 + 缓存值注入） |
+| `scripts/wx_db.py` | 本地数据库直读层：解密 SQLCipher → 跨分片定位会话表 → 抽取文件消息元数据（过期时间 / 大小 / md5） |
+| `scripts/fetch_files.py` | 未落盘文件：列出清单与过期倒计时 → 尝试 CDN 下载 → 失败则引导手动打开 |
+| `scripts/build_xlsx.py` | Excel 构建器（openpyxl 直写，6 工作表 + 跨表公式 + 缓存值注入） |
 | `scripts/ledger.spec.mjs` | 旧版 Excel spec（仅作参考，v1.1.0 起不再被调用） |
 
 ## 版本记录
 
 | 版本 | 变更 |
 |---|---|
+| 1.3.0 | 新增**未落盘文件发现与下载**：新增 `wx_db.py`（本地 SQLCipher 直读层，复用 `~/.wx-cli/all_keys.json` 的 raw page key，跨 `message_N.db` 分片合并——实测同一会话表分布在 3 个分片库，只取第一个会漏掉绝大部分消息）；新增 `fetch_files.py`（未落盘清单 + 服务端过期倒计时 + CDN 直取尝试 + 手动引导）；`attachments.py` 未落盘记录补「剩余天数 / 数据库大小」，并把环境变量校验从模块顶层移入 `main()`（原顶层 `sys.exit` 让匹配函数无法被复用）；`build_xlsx.py` 附件表扩到 15 列，新增「服务端剩余天数」列（<3 天红底、已过期灰底）；`run_daily.py` 新增 `--fetch-files` / `--fetch-download` / `--fetch-max-mb`，下载必须与报告开关同时给出；SKILL.md 新增「第 5 问：是否需要下载」（每次运行必问）与「不得绕过微信鉴权」硬约束。**已知限制：CDN 直取需微信登录态票据，实测 404/403，脚本无法下载，只能给出倒计时与手动指引** |
 | 1.2.0 | 新增**文件附件内容解析**：`attachments.py` 定位 `msg/file`、文件名归一化三级匹配（L1 精确 / L2 包含 / L3 时间窗口，扩展名为硬条件）、按扩展名路由到 pypdf / python-docx / openpyxl / xlrd / textutil / zipfile，抽取正文与表格并筛出施工关键行；新增第 6 个工作表「文件附件」（14 列，含匹配级别与解析状态着色）；扫描件 PDF 无文本层显式标注；解析依赖改为可选，缺失只降级不阻断；新增 `--no-attachments` / `--attach-max` / `--attach-max-mb` 与 `WX_FILE_ROOT`；修复空表时 KPI 公式退化为倒置区间 `A2:A1` |
 | 1.1.0 | Windows 首次实机部署反馈整改：新增 `_wxio.py`（修 daemon 管道挂起）、`build_xlsx.py`（openpyxl 直写，去 `buildxlsx.mjs` 硬依赖）；健康检查版本读不到不再阻断、doctor 改关键项判定、新增 wx-cli 版本与命令集探测；修复日报段落标题只含项目名时整段丢失、施工内容被清空；安装文档改多源回退（主仓库已转 private）；新增 `--dry-run`、解析自检告警、「本期无记录」提示、数据质量填充率 |
 | 1.0.0 | 首次发布 |

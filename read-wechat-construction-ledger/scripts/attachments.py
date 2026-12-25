@@ -46,6 +46,7 @@ import os
 import re
 import subprocess
 import sys
+import time
 import unicodedata
 
 IS_WIN = sys.platform.startswith("win")
@@ -55,9 +56,6 @@ HOME = os.path.expanduser("~")
 
 RAW = os.environ.get("RAW_JSON")
 MAT = os.environ.get("MAT_DIR")
-if not RAW or not MAT:
-    print("attachments: 缺少环境变量 RAW_JSON 或 MAT_DIR", file=sys.stderr)
-    sys.exit(1)
 
 MAX_FILES = int(os.environ.get("ATTACH_MAX") or 40)
 MAX_MB = float(os.environ.get("ATTACH_MAX_MB") or 80)
@@ -493,9 +491,108 @@ def parse_one(path, ext):
 
 
 # ══════════════════════════════════════════════════════════════
-# 4. 主流程
+# 4. 数据库元数据（过期时间）
+# ══════════════════════════════════════════════════════════════
+def _load_db_meta(msgs):
+    """从本地数据库补齐文件消息的过期时间与真实大小。
+
+    返回 ``{(timestamp, 文件名): {...}}``；任何环节不可用都返回 ``{}``。
+
+    为什么值得做
+    ------------
+    未落盘文件如果只报「本地没有」，用户不知道还来不来得及去微信里点开。
+    数据库里 ``media_expire_at`` = 消息时间 + 14 天，能给出确切倒计时；
+    ``totallen`` 也能给出真实大小（消息侧文本可能缺失）。
+
+    降级策略：缺 pycryptodome / zstandard、缺密钥、找不到会话表、
+    导出 JSON 无 username —— 一律返回空字典，主链路照常。
+    """
+    try:
+        import wx_db
+    except ImportError:
+        return {}
+    ok, _missing = wx_db.deps_ok()
+    if not ok:
+        return {}
+    try:
+        with open(RAW, encoding="utf-8") as f:
+            doc = json.load(f)
+    except Exception:  # noqa: BLE001
+        return {}
+    username = doc.get("username") or ""
+    if not username:
+        return {}
+
+    out = {}
+    try:
+        with wx_db.DbPool() as pool:
+            if not pool.usable:
+                return {}
+            rows = pool.file_messages(username)
+            if not rows:
+                return {}
+            for r in rows:
+                out[(r["timestamp"], r["文件名"])] = r
+    except Exception:  # noqa: BLE001
+        return {}
+    return out
+
+
+def _expire_note(meta, now):
+    """把数据库元数据转成一句人话。"""
+    if not meta:
+        return ""
+    exp = meta.get("过期时间戳") or 0
+    if not exp:
+        return ""
+    left = wx_db_days_left(exp, now)
+    if left is None:
+        return ""
+    if left < 0:
+        return "服务端已过期删除（%.0f 天前），无法再下载" % abs(left)
+    if left < 3:
+        return "⚠ 服务端仅剩 %.1f 天过期，尽快在微信中打开" % left
+    return "服务端还剩 %.1f 天过期" % left
+
+
+def wx_db_days_left(expire_ts, now):
+    try:
+        import wx_db
+        return wx_db.days_left(expire_ts, now)
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _fill_db_meta(rec, db_meta, m, now):
+    """给未落盘记录补上过期倒计时与真实大小。
+
+    只补充、不覆盖已有字段；数据库无对应记录时保持原样。
+    """
+    if not db_meta:
+        return
+    meta = db_meta.get((m.get("timestamp"), rec.get("文件名")))
+    if not meta:
+        return
+    rec["过期时间戳"] = meta.get("过期时间戳") or 0
+    rec["剩余天数"] = wx_db_days_left(meta.get("过期时间戳") or 0, now)
+    rec["数据库大小MB"] = (round(meta["大小字节"] / 1048576.0, 2)
+                           if meta.get("大小字节") else None)
+    note = _expire_note(meta, now)
+    if note:
+        rec["解析备注"] = (rec.get("解析备注") or "") + "；" + note
+
+
+# ══════════════════════════════════════════════════════════════
+# 5. 主流程
 # ══════════════════════════════════════════════════════════════
 def main():
+    # 环境变量校验放在 main 而不是模块顶层：本模块的归一化与匹配函数
+    # （norm_variants / match_file / scan_files）要被 fetch_files.py 复用，
+    # 顶层 exit 会让「只做匹配、不解析内容」的调用直接退出。
+    if not RAW or not MAT:
+        print("attachments: 缺少环境变量 RAW_JSON 或 MAT_DIR", file=sys.stderr)
+        return 1
+
     os.makedirs(MAT, exist_ok=True)
 
     with open(RAW, encoding="utf-8") as f:
@@ -524,6 +621,18 @@ def main():
     n_parsed = 0
     stat = {"L1-精确": 0, "L2-包含": 0, "L3-时间窗口": 0, "未落盘": 0}
 
+    # ── 数据库元数据（可选）──
+    # 未落盘文件如果只知道「本地没有」，用户无法判断还来不来得及去微信里点开。
+    # 数据库里有 media_expire_at（消息时间 + 14 天），能给出确切倒计时。
+    # 缺依赖 / 缺密钥 / 找不到会话表时静默降级，不影响主链路。
+    db_meta = {}
+    if os.environ.get("ATTACH_NO_DB") != "1":
+        db_meta = _load_db_meta(msgs)
+        if db_meta:
+            print("[✓] 数据库元数据 %d 条（可给出未落盘文件的过期倒计时）"
+                  % len(db_meta))
+    now = time.time()
+
     for m in file_msgs:
         fn, size_txt, ext = parse_msg_filename(m.get("content", ""))
         core = norm_variants(fn)
@@ -548,6 +657,7 @@ def main():
 
         if not files or not fn:
             stat["未落盘"] += 1
+            _fill_db_meta(rec, db_meta, m, now)
             out.append(rec)
             continue
 
@@ -556,6 +666,7 @@ def main():
             stat["未落盘"] += 1
             rec["解析备注"] = ("微信中未点开下载，或文件名差异过大；"
                                "可在微信里打开该文件后重跑")
+            _fill_db_meta(rec, db_meta, m, now)
             out.append(rec)
             continue
 

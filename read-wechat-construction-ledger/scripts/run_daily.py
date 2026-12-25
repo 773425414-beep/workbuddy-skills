@@ -226,6 +226,26 @@ def process_source(idx, total, src, ctx):
                 % rc)
         log("")
 
+        # ── 未落盘文件下载（需用户明确同意）──
+        # 默认只报告不下载：下载会往微信 msg/file 写文件，属于对用户数据的
+        # 写入行为，必须由用户显式授权（--fetch-files）。
+        if ctx.get("fetch_files"):
+            log("── 未落盘文件下载 ──")
+            cmd = [sys.executable, os.path.join(HERE, "fetch_files.py"),
+                   "--raw", raw]
+            if ctx.get("fetch_download"):
+                cmd.append("--download")
+            if ctx.get("fetch_max_mb"):
+                cmd += ["--max-mb", str(ctx["fetch_max_mb"])]
+            cmd += ["--json", os.path.join(mat, "未落盘文件.json")]
+            rc, out_s, err_s = run(cmd, env=dict(os.environ), timeout=900)
+            log(out_s.rstrip())
+            if err_s.strip():
+                log(err_s.rstrip())
+            if rc != 0:
+                log("[!] 未落盘文件检查未成功（退出码 %d），不影响台账生成" % rc)
+            log("")
+
     # 空数据保护：0 条工序记录时不构建 Excel。
     # 合计行区间由项目数推导，项目数为 0 时会生成 SUM(B8:B7) 这类
     # 倒置区间，引擎算不出结果。
@@ -301,7 +321,19 @@ def main():
                     help="最多解析多少个附件文件（默认 40）")
     ap.add_argument("--attach-max-mb", type=float, default=None,
                     help="单附件大小上限 MB，超限只建索引（默认 80）")
+    ap.add_argument("--fetch-files", action="store_true",
+                    help="检查未落盘文件并给出过期倒计时（只报告，不下载）")
+    ap.add_argument("--fetch-download", action="store_true",
+                    help="尝试下载未落盘文件（会往微信 msg/file 写文件，需用户授权）")
+    ap.add_argument("--fetch-max-mb", type=float, default=None,
+                    help="单个文件下载大小上限 MB（默认 200）")
     a = ap.parse_args()
+
+    # --fetch-download 必须与 --fetch-files 同时给出：下载是对用户数据目录的
+    # 写入，单独一个开关容易被误当成「顺便下一下」。
+    if a.fetch_download and not a.fetch_files:
+        print("[✗] --fetch-download 需与 --fetch-files 一起使用")
+        return 5
 
     cfg = load_config(a.config)
     sources = resolve_sources(cfg)
@@ -391,6 +423,10 @@ def main():
         log("[✓] 附件解析    : PDF / Word / Excel97 依赖齐全")
     if a.no_attachments:
         log("[i] 已按 --no-attachments 跳过文件附件阶段")
+    if a.fetch_download:
+        log("[i] 未落盘文件：尝试下载（会写入微信 msg/file 目录）")
+    elif a.fetch_files:
+        log("[i] 未落盘文件：只报告过期倒计时，不下载")
     if a.dry_run:
         log("[i] dry-run 模式：只导出+解析，不生成 Excel（附件阶段一并跳过）")
     else:
@@ -415,6 +451,9 @@ def main():
         "attachments": (not a.no_attachments) and (not a.dry_run),
         "attach_max": a.attach_max,
         "attach_max_mb": a.attach_max_mb,
+        "fetch_files": a.fetch_files and (not a.dry_run),
+        "fetch_download": a.fetch_download,
+        "fetch_max_mb": a.fetch_max_mb,
     }
     ok_list, fail_list = [], []
     for i, src in enumerate(sources, 1):

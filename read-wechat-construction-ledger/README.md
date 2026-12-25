@@ -4,12 +4,13 @@
 支持 **macOS 与 Windows**。
 
 - 技能标识（`name`）：`read-wechat-construction-ledger`
-- 版本：`1.2.0`
+- 版本：`1.3.0`
 - 市场展示名（`display_name`）：读取微信记录生成施工台账
 - 数据源：微信群聊 / 联系人，可同时配置多个（上限 10 个）
 - 产物：6 个工作表（总表汇总 / 工序明细 / 项目日汇总 / 资源投入 / 照片索引 / 文件附件）
 - 特点：**只读**微信数据，微信运行中即可读取；每行保留原文，可逐条回溯核对；
-  **读取群内发送的文件附件内容**（PDF / Word / Excel 的正文与表格）
+  **读取群内发送的文件附件内容**（PDF / Word / Excel 的正文与表格）；
+  **标出未落盘文件的服务端过期倒计时**（微信 14 天后删除）
 
 ## 目录结构
 
@@ -33,6 +34,8 @@ read-wechat-construction-ledger/
     ├── parse_daily.py            日报解析器：项目归类、段落识别、桩号与工程量提取
     ├── build_materials.py        素材构建：产出 5 个 JSON + 解析自检告警
     ├── attachments.py            文件附件：定位 msg/file → 三级匹配 → 解析正文与表格
+    ├── wx_db.py                  本地数据库直读层：解密 SQLCipher → 跨分片定位会话表 → 取文件元数据
+    ├── fetch_files.py            未落盘文件：清单 + 过期倒计时 → 尝试下载 → 手动引导
     ├── build_xlsx.py             Excel 构建器（openpyxl 直写 + 公式缓存值注入）
     └── ledger.spec.mjs           旧版 Excel spec（仅作参考，v1.1.0 起不再调用）
 ```
@@ -61,6 +64,11 @@ Copy-Item -Recurse read-wechat-construction-ledger "$env:USERPROFILE\.workbuddy\
 | wx-cli | **>= 0.6.0**，已安装并完成一次取钥（`wx init`），详见 `references/setup-*.md` |
 | Python | 3.9+ |
 | openpyxl | Excel 直写的唯一依赖：`python3 -m pip install openpyxl` |
+| pycryptodome、zstandard | **可选**，仅「未落盘文件过期倒计时」需要：`python3 -m pip install pycryptodome zstandard`。缺失时该功能静默降级，不影响台账生成 |
+
+> **未落盘文件下载的已知限制**：微信 CDN 下载需要客户端登录态票据，脚本无法构造
+> （实测返回 404 / 403）。`fetch_files.py` 会尝试一次，失败后给出
+> 「在微信里点开哪个文件」的清单与剩余天数——**不要期待脚本能直接下载成功**。
 
 > **v1.1.0 起不再需要** Node、WorkBuddy 表格引擎与 `buildxlsx.mjs`。
 > 表格引擎仅用于可选的公式重算，不可用时自动改用内置计算。
@@ -137,6 +145,7 @@ python3 scripts/run_daily.py --config ledger.config.json --out ./台账输出 --
 
 | 版本 | 变更 |
 |---|---|
+| 1.3.0 | 新增未落盘文件发现与下载（`wx_db.py` 本地数据库直读 + `fetch_files.py`）：跨 `message_N.db` 分片合并读取文件消息元数据，给出服务端过期倒计时（14 天）；尝试 CDN 直取（**当前不可用**，需登录态票据），失败则引导手动打开；附件表扩到 15 列，新增「服务端剩余天数」；`run_daily.py` 新增 `--fetch-files` / `--fetch-download`（下载须与报告开关同时给出）；SKILL.md 新增「第 5 问：是否需要下载」与「不得绕过微信鉴权」硬约束 |
 | 1.2.0 | 新增文件附件内容解析（`attachments.py` + 第 6 个工作表「文件附件」）：三级模糊匹配 + 按扩展名解析 PDF / Word / Excel 正文与表格 + 施工关键行筛选；扫描件无文本层显式标注；解析依赖改为可选；修复空表 KPI 倒置区间 |
 | 1.1.0 | Windows 首次实机部署反馈整改：新增 `_wxio.py` 与 `build_xlsx.py`（去 `buildxlsx.mjs` 硬依赖）；健康检查不再因版本读不到而误判、doctor 改关键项判定、新增 wx-cli 版本探测；修复日报整段丢失与施工内容被清空两类解析缺陷；安装文档改多源回退；新增 `--dry-run` 与解析自检告警 |
 | 1.0.0 | 首次发布 |

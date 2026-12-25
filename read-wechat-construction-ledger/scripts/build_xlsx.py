@@ -474,7 +474,7 @@ if photos:
 ws = wb.create_sheet("文件附件")
 att_head = ["序号", "日期", "时间", "报送人", "文件名", "扩展名", "大小MB",
             "匹配级别", "解析状态", "解析引擎", "解析备注",
-            "内容摘要", "关键行", "本地路径"]
+            "内容摘要", "关键行", "本地路径", "服务端剩余天数"]
 for i, h in enumerate(att_head, 1):
     put(ws, 1, i, {"v": h, "style": "th"})
 
@@ -495,12 +495,16 @@ for r, x in enumerate(attachments, 2):
     put(ws, r, 13, {"v": "\n".join(keylines) if keylines else "",
                     "style": "tdW"})
     put(ws, r, 14, {"v": x.get("本地路径"), "style": "tdW"})
+    # 未落盘文件的「还剩几天能下载」——数据库 media_expire_at 算出。
+    # 已落盘文件该列为空：它们已经在本地，过期与否不影响使用。
+    put(ws, r, 15, {"v": x.get("剩余天数"), "style": "tdN"})
 
 set_columns(ws, {"A": 6, "B": 11, "C": 9, "D": 18, "E": 40, "F": 9, "G": 9,
-                 "H": 13, "I": 11, "J": 12, "K": 30, "L": 60, "M": 60, "N": 50})
+                 "H": 13, "I": 11, "J": 12, "K": 30, "L": 60, "M": 60, "N": 50,
+                 "O": 15})
 ws.freeze_panes = "E2"
 if attachments:
-    ws.auto_filter.ref = "A1:N%d" % AR
+    ws.auto_filter.ref = "A1:O%d" % AR
     # 匹配级别着色：精确绿 / 模糊黄 / 未落盘红
     for lvl, color, fcolor in (("L1-精确", "C6EFCE", "006100"),
                                ("L2-包含", "FFEB9C", "9C6500"),
@@ -510,6 +514,15 @@ if attachments:
             "H2:H%d" % AR,
             CellIsRule(operator="equal", formula=['"%s"' % lvl],
                        fill=_fill(color), font=_font(False, 11, fcolor)))
+    # 剩余天数告警：<3 天红底（服务端即将删除，务必尽快在微信中打开）
+    ws.conditional_formatting.add(
+        "O2:O%d" % AR,
+        CellIsRule(operator="lessThan", formula=["3"],
+                   fill=_fill("FFC7CE"), font=_font(True, 11, "9C0006")))
+    ws.conditional_formatting.add(
+        "O2:O%d" % AR,
+        CellIsRule(operator="lessThan", formula=["0"],
+                   fill=_fill("D9D9D9"), font=_font(False, 11, "808080")))
 
 
 # ══════════════════════════════════════════════════════════════
