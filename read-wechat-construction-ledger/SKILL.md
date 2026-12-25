@@ -2,25 +2,29 @@
 name: read-wechat-construction-ledger
 display_name: 读取微信记录生成施工台账
 display_name_en: WeChat Construction Ledger
-description: "读取微信聊天记录中的施工日报，自动生成施工台账（Excel 多工作表）。适用于「整理微信施工日报」「生成施工台账」「每天自动做施工台账」「捕捉群消息生成台账」「读取微信记录做台账」等场景。支持 macOS 与 Windows，覆盖微信 4.x 本地 SQLCipher 数据库读取、日报结构化解析、工序级明细与项目级汇总、照片编号索引、每日定时生成。首次使用必须先向用户确认数据源（群聊/联系人名称）与项目清单，不得使用默认值代替。触发词：施工台账、施工日报、微信群日报、微信记录、工程量台账、每日台账。"
-description_zh: "读取微信群聊或联系人中的施工日报，自动解析生成含 5 个工作表的 Excel 施工台账，覆盖工序明细、项目汇总与照片索引。首次使用会先向你确认要提取哪些会话与项目。"
-description_en: "Reads construction daily reports from WeChat chats and generates a structured Excel ledger with five worksheets, covering process details, per-project summaries and a photo index. It asks which chats and projects to include before the first run."
+description: "读取微信聊天记录中的施工日报，自动生成施工台账（Excel 多工作表）。适用于「整理微信施工日报」「生成施工台账」「每天自动做施工台账」「捕捉群消息生成台账」「读取微信记录做台账」「读取群里发的施工日志/周报/报告单」等场景。支持 macOS 与 Windows，覆盖微信 4.x 本地 SQLCipher 数据库读取、日报结构化解析、工序级明细与项目级汇总、照片编号索引、群内文件附件（PDF/Word/Excel）内容解析、每日定时生成。首次使用必须先向用户确认数据源（群聊/联系人名称）与项目清单，不得使用默认值代替。触发词：施工台账、施工日报、微信群日报、微信记录、工程量台账、每日台账。"
+description_zh: "读取微信群聊或联系人中的施工日报，自动解析生成含 6 个工作表的 Excel 施工台账，覆盖工序明细、项目汇总、照片索引与群内文件附件内容。首次使用会先向你确认要提取哪些会话与项目。"
+description_en: "Reads construction daily reports from WeChat chats and generates a structured Excel ledger with six worksheets, covering process details, per-project summaries, a photo index and the content of file attachments (PDF/Word/Excel). It asks which chats and projects to include before the first run."
 examples_zh:
   - "整理微信群里的施工日报，生成近 7 天施工台账"
+  - "把群里发的施工日志、周报、报告单内容也读进台账"
   - "每天晚上自动把群里的施工日报做成台账"
   - "把张三发给我的施工日报整理成 Excel 台账"
 examples_en:
   - "Turn the construction daily reports in my WeChat group into a 7-day ledger"
+  - "Also read the site logs, weekly reports and report forms sent as files in the group"
   - "Automatically build a ledger from the group reports every night"
   - "Organize the daily reports a contact sends me into an Excel ledger"
-version: 1.1.0
+version: 1.2.0
 author: "刘君炫"
 ---
 
 # 读取微信记录生成施工台账
 
 把微信聊天记录里的施工日报（今日完成情况 / 明日施工计划 / 现场播报 / 施工照片）
-自动解析成结构化 Excel 台账。支持 **macOS 与 Windows**。
+自动解析成结构化 Excel 台账，并**读取群内发送的文件附件内容**
+（施工日志、周报、报告单、验收表等 PDF / Word / Excel 文档）。
+支持 **macOS 与 Windows**。
 
 ## 能力边界
 
@@ -29,14 +33,19 @@ author: "刘君炫"
 | 读数据 | 微信 4.x 本地 SQLCipher 加密库，**只读**，不改写任何微信数据 |
 | 微信状态 | **运行中即可读**（含 WAL 增量），无需退出微信 |
 | 跨平台 | macOS（内存扫描 + LLDB hook）/ Windows（纯内存扫描） |
-| 产物 | Excel 5 工作表，公式带缓存值（预览器可直接显示） |
+| 产物 | Excel 6 工作表，公式带缓存值（预览器可直接显示） |
+| 文件附件 | 群内文档**明文**存放于 `<wxid>/msg/file/YYYY-MM/`，可解析 PDF / Word / Excel 正文与表格 |
+| 附件边界 | 图片走加密通道、本版本不导出；压缩包只列清单不解压；DWG / EXE 等只建索引 |
 | 数据源 | 群聊与联系人均可，可同时配置多个（上限 10 个） |
 
 ## 前置条件
 
 1. 微信 4.x 已安装并**已登录**
 2. `wx-cli` **>= 0.6.0** 已安装并完成一次取钥（`wx init`）
-3. Python 3.9+ 与 `openpyxl`
+3. Python 3.9+ 与 `openpyxl`（**必需**）
+4. 解析文件附件的**可选**依赖：`pypdf`（PDF）、`python-docx`（Word）、`xlrd`（Excel 97-2003）
+   —— 缺失时对应格式只建索引不解析内容，**不阻断**台账生成
+   —— 老式 `.doc` 依赖 macOS 自带 `textutil`，Windows 上只建索引
 
 > 不再需要 Node、WorkBuddy 表格引擎或 `buildxlsx.mjs`——Excel 由 openpyxl 直写。
 > WorkBuddy 表格引擎仅用于可选的公式重算（不可用时自动改用内置计算）。
@@ -67,8 +76,8 @@ author: "刘君炫"
 ### 补充确认：子项归属
 
 项目识别有**领域知识门槛**，脚本无法自动推断：同一座桥 / 同一条线属于哪个标段，
-往往只能从报送人或日报标题判断（例如「大寮口桥」属 S337 二标、
-「大埔桥」属提升西的西山线子项）。
+往往只能从报送人或日报标题判断（例如「XX桥」属某标段、
+「XX桥」属某项目包的某条线子项）。
 
 `suggest_projects.py` 会给出候选，但**必须向用户确认子项归属**：
 「这些子项（桥 / 线 / 涵闸）分别归入哪个项目？」
@@ -220,7 +229,19 @@ python3 scripts/check_health.py
 python3 scripts/run_daily.py --config ledger.config.json --out ./台账输出
 ```
 
-可选 `--days N` 覆盖 `window_days`；`--skip-health` 仅调试用。
+可选参数：
+
+| 参数 | 作用 |
+|---|---|
+| `--days N` | 覆盖 `window_days` |
+| `--skip-health` | 跳过健康检查（仅调试用） |
+| `--dry-run` | 只导出+解析，输出归类分布，不生成 Excel（附件阶段一并跳过） |
+| `--no-attachments` | 跳过文件附件解析阶段 |
+| `--attach-max N` | 最多解析多少个附件（默认 40） |
+| `--attach-max-mb X` | 单附件大小上限 MB，超限只建索引（默认 80） |
+
+**文件附件阶段失败不阻断主链路**——台账主体是工序记录，附件只是增强信息。
+附件根目录可用 `WX_FILE_ROOT` 环境变量手动指定（自动探测失败时）。
 
 **调关键词时用 `--dry-run`**——只导出+解析，输出归类分布与未归类占比，不生成 Excel：
 
@@ -247,7 +268,7 @@ python3 scripts/run_daily.py --config ledger.config.json --out ./台账输出 --
 
 ## 产物结构
 
-输出 `施工台账_YYYYMMDD_HHMMSS.xlsx`，5 个工作表：
+输出 `施工台账_YYYYMMDD_HHMMSS.xlsx`，6 个工作表：
 
 | 工作表 | 内容 |
 |---|---|
@@ -256,6 +277,7 @@ python3 scripts/run_daily.py --config ledger.config.json --out ./台账输出 --
 | 项目日汇总 | 12 列：每项目每天一行，含完成摘要、计划摘要、人员/机械/材料、存在问题 |
 | 资源投入 | 5 列：人员/机械/材料分类 |
 | 照片索引 | 7 列：编号 `P{YYYYMMDD}-{local_id}`，可回微信定位原图 |
+| 文件附件 | 14 列：序号/日期/时间/报送人/文件名/扩展名/大小MB/**匹配级别**/**解析状态**/解析引擎/解析备注/内容摘要/**关键行**/本地路径 |
 
 「原文」列保留微信原始文本，**任何一行都可逐条回溯核对**——这是台账可审计的关键。
 
@@ -264,6 +286,36 @@ python3 scripts/run_daily.py --config ledger.config.json --out ./台账输出 --
 
 照片固定只建**编号索引**，不导出图片文件（微信图片消息缺可关联的文本上下文，
 无法可靠归集到具体项目）。用户若要求导出照片原图，需说明当前版本不支持。
+
+### 文件附件表怎么用
+
+「匹配级别」与「解析状态」两列决定**能不能引用**，先看这两列再看内容：
+
+| 匹配级别 | 含义 | 处理 |
+|---|---|---|
+| `L1-精确` | 归一化核心名完全一致 | 可放心引用 |
+| `L2-包含` | 一方包含另一方 | 需人工确认「本地路径」 |
+| `L3-时间窗口` | 扩展名相同 + 时间接近 + 字符重叠 ≥60% | **必须人工确认**，误配风险最高 |
+| `未落盘` | 微信里没点开下载 | 在微信中打开该文件后重跑即可 |
+
+| 解析状态 | 含义 |
+|---|---|
+| `成功` | 正文与表格已抽取，见「内容摘要」「关键行」 |
+| `跳过` | 扩展名不支持、文件超限或达数量上限，见「解析备注」 |
+| `缺依赖` | 缺 pypdf / python-docx / xlrd，装上后重跑 |
+| `失败` | 文件损坏或格式特殊，见「解析备注」 |
+
+「关键行」列按施工关键词（桩号、工程量、浇筑/绑扎/支模等工序词、验收/检测/整改等
+管理词、累计/完成/计划等进度词、停工/风险等问题词）从正文筛出，是快速定位的入口；
+「内容摘要」保留前 1500 字原文。
+
+**两个必须知道的限制**：
+
+- **扫描件 PDF 没有文本层**，`解析备注` 会标「无文本层（疑似扫描件），需 OCR」。
+  这类文件解析状态仍是「成功」但内容为空——**不要误判为解析失败**。
+- **消息里的文件名与磁盘文件名不逐字一致**（微信会加 `【报告单】` 这类前缀、
+  `(1)/(3)` 重复后缀，落盘月份也可能与消息月份错位），所以匹配是模糊的，
+  这正是「匹配级别」列存在的原因。
 
 字段口径与解析规则见 `references/ledger-schema.md`。
 
@@ -293,12 +345,20 @@ WorkBuddy 自动化任务（**不能用系统 cron/launchd**，需 wx-cli 与微
 | 「（未归类）」占比过高 | 项目关键词覆盖不足 | 回到第 2 问，补充群内实际写法 |
 | 解析自检告警 | 日报格式特殊导致漏解析 | 核对「原文」列，必要时补关键词 |
 | 数量列大量空白 | 原始日报只写文字不写工程量 | 属数据源问题，非解析缺陷；推动群内按固定格式报送 |
+| 附件「未落盘」 | 微信里没点开下载过该文件 | 在微信中打开该文件触发下载后重跑 |
+| 附件「匹配级别」是 L3-时间窗口 | 文件名差异大，靠时间窗口兜底匹配 | **必须人工核对「本地路径」**，误配风险最高 |
+| 附件解析状态「缺依赖」 | 缺 pypdf / python-docx / xlrd | `python3 -m pip install pypdf python-docx xlrd` |
+| 附件解析状态「失败」 | 文件损坏、加密或格式特殊 | 看「解析备注」；加密 PDF 需先解密 |
+| 附件内容为空但状态「成功」 | 扫描件 PDF 无文本层 | 看「解析备注」是否标「疑似扫描件」；需 OCR |
+| 找不到 `msg/file` 目录 | 微信装在非默认路径 | 设 `WX_FILE_ROOT` 环境变量指向实际的 `msg/file` |
+| 老式 `.doc` 只建索引 | Windows 无 `textutil` | 转成 `.docx` 后重发，或在 macOS 上跑 |
 
 **微信异常时的处置顺序**：先确认微信能正常登录 → 重装微信（如闪退/无法登录）→ 重跑取钥脚本。
 
 ## 硬约束
 
-1. **只读**——任何环节都不得写微信数据目录
+1. **只读**——任何环节都不得写微信数据目录，**包括文件附件**：
+   不移动、不重命名、不删除、不解压任何附件文件
 2. `wx history` **必须用 `discover_sources.py` 输出的名称**（备注名优先）
 3. 取钥：Windows **先用普通权限**，提取 0 个密钥再提权；macOS 需本机 GUI 终端 + `sudo`
 4. 不得为取钥而关闭 SIP 或重签原版微信（会打乱 TCC 权限、公众号与截图可能异常）
@@ -320,6 +380,7 @@ WorkBuddy 自动化任务（**不能用系统 cron/launchd**，需 wx-cli 与微
 | `scripts/run_daily.py` | 总控：健康检查 → 逐源导出 → 解析 → 生成 → 清理（支持 `--dry-run`） |
 | `scripts/parse_daily.py` | 日报解析器：项目归类、段落识别、桩号与工程量提取、漏解析自检 |
 | `scripts/build_materials.py` | 素材构建：产出 5 个 JSON + 解析告警与「本期无记录」提示 |
+| `scripts/attachments.py` | 文件附件：定位 `msg/file` → 文件名归一化三级匹配 → 按扩展名解析正文与表格 → 产出 `文件附件索引.json` |
 | `scripts/build_xlsx.py` | Excel 构建器（openpyxl 直写，5 工作表 + 跨表公式 + 缓存值注入） |
 | `scripts/ledger.spec.mjs` | 旧版 Excel spec（仅作参考，v1.1.0 起不再被调用） |
 
@@ -327,5 +388,6 @@ WorkBuddy 自动化任务（**不能用系统 cron/launchd**，需 wx-cli 与微
 
 | 版本 | 变更 |
 |---|---|
+| 1.2.0 | 新增**文件附件内容解析**：`attachments.py` 定位 `msg/file`、文件名归一化三级匹配（L1 精确 / L2 包含 / L3 时间窗口，扩展名为硬条件）、按扩展名路由到 pypdf / python-docx / openpyxl / xlrd / textutil / zipfile，抽取正文与表格并筛出施工关键行；新增第 6 个工作表「文件附件」（14 列，含匹配级别与解析状态着色）；扫描件 PDF 无文本层显式标注；解析依赖改为可选，缺失只降级不阻断；新增 `--no-attachments` / `--attach-max` / `--attach-max-mb` 与 `WX_FILE_ROOT`；修复空表时 KPI 公式退化为倒置区间 `A2:A1` |
 | 1.1.0 | Windows 首次实机部署反馈整改：新增 `_wxio.py`（修 daemon 管道挂起）、`build_xlsx.py`（openpyxl 直写，去 `buildxlsx.mjs` 硬依赖）；健康检查版本读不到不再阻断、doctor 改关键项判定、新增 wx-cli 版本与命令集探测；修复日报段落标题只含项目名时整段丢失、施工内容被清空；安装文档改多源回退（主仓库已转 private）；新增 `--dry-run`、解析自检告警、「本期无记录」提示、数据质量填充率 |
 | 1.0.0 | 首次发布 |

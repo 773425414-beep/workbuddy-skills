@@ -179,6 +179,19 @@ def rd(name):
         return json.load(f)
 
 
+def rd_opt(name):
+    """读可选素材：文件不存在返回空列表（附件阶段可能未运行或本期无文件）。"""
+    p = os.path.join(MAT, name)
+    if not os.path.isfile(p):
+        return []
+    try:
+        with open(p, encoding="utf-8") as f:
+            return json.load(f)
+    except Exception as e:  # noqa: BLE001
+        print("[!] 读取 %s 失败（%s），该表按空处理" % (name, e))
+        return []
+
+
 # ══════════════════════════════════════════════════════════════
 # 读取素材
 # ══════════════════════════════════════════════════════════════
@@ -187,6 +200,7 @@ daily = rd("项目日汇总.json")
 res = rd("资源投入.json")
 photos = rd("照片索引.json")
 projlist = rd("项目清单.json")
+attachments = rd_opt("文件附件索引.json")
 
 P = len(projlist)
 if P == 0:
@@ -222,7 +236,10 @@ R0 = 8                      # 数据起始行
 R1 = R0 + P - 1             # 数据末行
 RS = R1 + 1                 # 合计行
 DR = len(detail) + 1        # 明细表数据末行
-PR = len(photos) + 1        # 照片表数据末行
+# 空表时 +1 会得到 1，公式退化为 A2:A1 这种**倒置区间**（Excel 虽返回 0，
+# 但 WPS / 预览器可能报错）。下限锁到 2，即 A2:A2。
+PR = max(len(photos) + 1, 2)        # 照片表数据末行
+AR = max(len(attachments) + 1, 2)   # 附件表数据末行
 
 ws = wb.create_sheet("总表汇总")
 
@@ -233,7 +250,7 @@ ws.merge_cells("A1:J1")
 ws.merge_cells("A2:J2")
 
 for i, label in enumerate(["项目数", "工序记录", "今日完成", "明日计划",
-                           "现场播报", "施工照片"], 1):
+                           "现场播报", "施工照片", "文件附件"], 1):
     put(ws, 4, i, {"v": label, "style": "kpi"})
 
 kpi_specs = [
@@ -246,6 +263,8 @@ kpi_specs = [
     {"f": '=COUNTIF(工序明细!C:C,"现场播报")', "style": "kpiV",
      "_val": CNT_BY_CAT.get("现场播报", 0)},
     {"f": "=COUNTA(照片索引!A2:A%d)" % PR, "style": "kpiV", "_val": len(photos)},
+    {"f": "=COUNTA(文件附件!A2:A%d)" % AR, "style": "kpiV",
+     "_val": len(attachments)},
 ]
 for i, spec in enumerate(kpi_specs, 1):
     put(ws, 5, i, spec, CACHE)
@@ -310,6 +329,9 @@ notes = [
     ("统计口径", "「今日完成」「明日计划」来自结构化日报段落；「现场播报」来自群内单条即时消息。三类均计入工序记录合计。"),
     ("数量字段", "计划量/实际量/累计量/设计量单位不统一（m / m³ / t / 条 / 个 / 根），故总表只统计项数，不做跨单位求和。"),
     ("照片归集", "微信图片消息无法可靠关联到具体工序，照片数按全群统计，详见「照片索引」表。"),
+    ("文件附件", "群内发送的文档（PDF / Word / Excel 等）按「匹配级别」与「解析状态」两列核查："
+                 "L1-精确可放心引用；L2-包含与 L3-时间窗口需人工确认「本地路径」；"
+                 "「未落盘」表示微信里未点开下载，在微信中打开该文件后重跑即可。详见「文件附件」表。"),
     ("数据缺口", "部分项目仅个别日期有独立日报；人员/机械/材料仅少数项目按固定格式报送。"),
     ("复核方式", "「工序明细」表保留「原文」列（微信原始文本），可逐条回溯核对。"),
 ]
@@ -443,6 +465,51 @@ set_columns(ws, {"A": 18, "B": 11, "C": 9, "D": 18, "E": 14, "F": 13, "G": 30})
 ws.freeze_panes = "B2"
 if photos:
     ws.auto_filter.ref = "A1:G%d" % PR
+
+# ══════════════════════════════════════════════════════════════
+# Sheet 6: 文件附件
+# ══════════════════════════════════════════════════════════════
+# 列顺序按「先定位、再判断可信度、最后看内容」组织：
+# 复核时先看「匹配级别」与「解析状态」两列决定能不能引用，再看关键行。
+ws = wb.create_sheet("文件附件")
+att_head = ["序号", "日期", "时间", "报送人", "文件名", "扩展名", "大小MB",
+            "匹配级别", "解析状态", "解析引擎", "解析备注",
+            "内容摘要", "关键行", "本地路径"]
+for i, h in enumerate(att_head, 1):
+    put(ws, 1, i, {"v": h, "style": "th"})
+
+for r, x in enumerate(attachments, 2):
+    keylines = x.get("关键行") or []
+    put(ws, r, 1, {"v": r - 1, "style": "tdC"})
+    put(ws, r, 2, {"v": x.get("日期"), "style": "tdC"})
+    put(ws, r, 3, {"v": x.get("时间"), "style": "tdC"})
+    put(ws, r, 4, {"v": x.get("报送人"), "style": "td"})
+    put(ws, r, 5, {"v": x.get("文件名"), "style": "tdW"})
+    put(ws, r, 6, {"v": x.get("扩展名"), "style": "tdC"})
+    put(ws, r, 7, {"v": x.get("本地大小MB"), "style": "tdN"})
+    put(ws, r, 8, {"v": x.get("匹配级别"), "style": "tdC"})
+    put(ws, r, 9, {"v": x.get("解析状态"), "style": "tdC"})
+    put(ws, r, 10, {"v": x.get("解析引擎"), "style": "tdC"})
+    put(ws, r, 11, {"v": x.get("解析备注"), "style": "tdW"})
+    put(ws, r, 12, {"v": x.get("内容摘要"), "style": "tdW"})
+    put(ws, r, 13, {"v": "\n".join(keylines) if keylines else "",
+                    "style": "tdW"})
+    put(ws, r, 14, {"v": x.get("本地路径"), "style": "tdW"})
+
+set_columns(ws, {"A": 6, "B": 11, "C": 9, "D": 18, "E": 40, "F": 9, "G": 9,
+                 "H": 13, "I": 11, "J": 12, "K": 30, "L": 60, "M": 60, "N": 50})
+ws.freeze_panes = "E2"
+if attachments:
+    ws.auto_filter.ref = "A1:N%d" % AR
+    # 匹配级别着色：精确绿 / 模糊黄 / 未落盘红
+    for lvl, color, fcolor in (("L1-精确", "C6EFCE", "006100"),
+                               ("L2-包含", "FFEB9C", "9C6500"),
+                               ("L3-时间窗口", "FCE4D6", "833C0C"),
+                               ("未落盘", "FFC7CE", "9C0006")):
+        ws.conditional_formatting.add(
+            "H2:H%d" % AR,
+            CellIsRule(operator="equal", formula=['"%s"' % lvl],
+                       fill=_fill(color), font=_font(False, 11, fcolor)))
 
 
 # ══════════════════════════════════════════════════════════════

@@ -6,7 +6,7 @@
 
 | 技能 | 标识（`name`） | 说明 |
 |---|---|---|
-| [读取微信记录生成施工台账](./read-wechat-construction-ledger/) | `read-wechat-construction-ledger` | 读取微信聊天记录中的施工日报，生成 Excel 施工台账（5 个工作表） |
+| [读取微信记录生成施工台账](./read-wechat-construction-ledger/) | `read-wechat-construction-ledger` | 读取微信聊天记录中的施工日报，生成 Excel 施工台账（6 个工作表，含群内文件附件内容解析） |
 
 ## 安装
 
